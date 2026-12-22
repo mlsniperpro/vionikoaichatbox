@@ -5,6 +5,12 @@
 // runs. /api/pdf is mocked so tests are deterministic and never consume a
 // customer's token or metered usage.
 //
+// client/chatWidget*.js are bridges to https://www.chatvioniko.com/widget/v1/.
+// By default that address is blocked, so the fallback in client/legacy/ is
+// what runs. To test the hand-over instead, pass the client/ folder of a
+// vionikoai/vionikoaichatbox checkout: WIDGET_V1_DIR=../new/client, or
+// WIDGET_V1_DIR=live to use the published files.
+//
 // Run from the repo root (playwright is not committed — install ad hoc):
 //   npm i --no-save playwright && npx playwright install chromium
 //   python3 -m http.server 8787 --directory test &
@@ -17,6 +23,8 @@ import path from "path";
 
 const REPO = path.resolve(new URL(".", import.meta.url).pathname, "..");
 const GH_PREFIX = "https://mlsniperpro.github.io/vionikoaichatbox/";
+const V1_PREFIX = "https://www.chatvioniko.com/widget/v1/";
+const V1_DIR = process.env.WIDGET_V1_DIR || "";
 const BASE = "http://localhost:8787";
 const TEST_EMBED_TOKEN = "e2e-signed-embed-token";
 const SCREENSHOT_DIR = "/tmp/vioniko-e2e";
@@ -49,7 +57,9 @@ async function newPage(
   const page = await browser.newPage({ viewport });
   page.on("pageerror", (err) => errors.push(`pageerror: ${err.message}`));
   page.on("console", (msg) => {
-    if (msg.type() === "error") errors.push(`console.error: ${msg.text()}`);
+    const blockedV1 = !V1_DIR && msg.location().url.startsWith(V1_PREFIX);
+    if (msg.type() === "error" && !blockedV1)
+      errors.push(`console.error: ${msg.text()}`);
   });
   await page.route("https://www.chatvioniko.com/api/pdf", async (route) => {
     const request = route.request();
@@ -80,6 +90,20 @@ async function newPage(
       headers: corsHeaders,
       body: `0:${JSON.stringify(reply)}\n`,
     });
+  });
+  await page.route(`${V1_PREFIX}**`, (route) => {
+    if (!V1_DIR) return route.abort();
+    if (V1_DIR === "live") return route.continue();
+    const file = path.join(V1_DIR, route.request().url().slice(V1_PREFIX.length));
+    return route.fulfill({
+      path: file,
+      contentType: MIME[path.extname(file)],
+      headers: { "access-control-allow-origin": "*" },
+    });
+  });
+  page.on("request", (request) => {
+    const url = request.url();
+    if (/\/legacy\/chatWidget/.test(url)) check("fallback only when v1 is blocked", !V1_DIR);
   });
   await page.route(`${GH_PREFIX}**`, (route) => {
     const url = new URL(route.request().url());
